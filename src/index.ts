@@ -17,6 +17,7 @@ import { saveDaily, getPrevious, compare, getMonthToDateCosts, getMonthToDateUsa
 import { buildEmail } from "./email";
 import { buildFlickrEmail, buildFlickrFailureEmail, fetchFlickrStats, type FlickrCamService } from "./flickr-report";
 import { buildGhCacheReportEmail, validateGhCacheReport, type GhCacheReportPayload } from "./gh-cache-report";
+import { addDays, buildR2Email, buildR2FailureEmail, fetchR2StorageRows, R2_PERIOD_DAYS, summarizeR2Storage } from "./r2-report";
 
 export interface Env {
   // CF Secrets Store bindings — plain string ではなく async `.get()` を持つ。
@@ -46,6 +47,11 @@ export default class CfBillingMonitor extends WorkerEntrypoint<Env> {
     } catch (err) {
       console.error("Flickr report failed:", err);
     }
+    try {
+      await runR2Report(this.env);
+    } catch (err) {
+      console.error("R2 report failed:", err);
+    }
   }
 
   // Flickr レポートの手動トリガーは RPC method に集約。service binding を持つ
@@ -60,6 +66,7 @@ export default class CfBillingMonitor extends WorkerEntrypoint<Env> {
     const url = new URL(request.url);
     if (url.pathname === "/trigger") {
       this.ctx.waitUntil(runReport(this.env));
+      this.ctx.waitUntil(runR2Report(this.env));
       return new Response("Report triggered");
     }
     // GitHub Actions cache 使用量レポート受け口 (Refs #16)。集計は送信側
@@ -133,6 +140,29 @@ async function runFlickrReport(env: Env): Promise<void> {
   console.log("Flickr report sent successfully");
 }
 
+/** JST 昨日 (YYYY-MM-DD)。日次レポートの対象日。 */
+function jstYesterday(): string {
+  const nowJst = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  nowJst.setUTCDate(nowJst.getUTCDate() - 1);
+  return nowJst.toISOString().split("T")[0];
+}
+
+// R2 のバケット別保管量レポート (別メール)。取得失敗も 1 通出す。
+async function runR2Report(env: Env): Promise<void> {
+  const dateStr = jstYesterday();
+  let mail: { subject: string; raw: string };
+  try {
+    const token = await env.CF_API_TOKEN.get();
+    const rows = await fetchR2StorageRows(token, env.CF_ACCOUNT_ID, addDays(dateStr, -(R2_PERIOD_DAYS - 1)), dateStr);
+    mail = buildR2Email(summarizeR2Storage(rows, dateStr), dateStr);
+  } catch (err) {
+    console.error("R2 storage fetch failed:", err);
+    mail = buildR2FailureEmail(dateStr, err);
+  }
+  console.log(`Sending R2 report: ${mail.subject}`);
+  await env.EMAIL.send(new EmailMessage("billing@mtamaramu.com", "m.tama.ramu@gmail.com", mail.raw));
+}
+
 async function runReport(env: Env): Promise<void> {
   const now = new Date();
   const JST = 9 * 60 * 60 * 1000;
@@ -186,6 +216,7 @@ async function runReport(env: Env): Promise<void> {
     r2Metrics.storageBytes / (1024 * 1024 * 1024),
     r2Metrics.classAOps,
     r2Metrics.classBOps,
+    30, // 保管料は GB-month (月額) なので日次は 1/30。按分しないと月間累計が 30 倍になる
   );
   const doCost = calculateDOCost(
     doMetrics.requests,

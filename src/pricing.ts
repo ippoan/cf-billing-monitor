@@ -77,12 +77,13 @@ export function calculateWorkersCost(totalRequests: number, totalCpuMs: number):
   };
 }
 
-export function calculateR2Cost(storageGB: number, classAOps: number, classBOps: number): ServiceCost {
+/** storageDivisor: 保管料 (月額) を日次に按分するときの日数。月額で見るなら 1。 */
+export function calculateR2Cost(storageGB: number, classAOps: number, classBOps: number, storageDivisor = 1): ServiceCost {
   const storageOverage = Math.max(0, storageGB - PRICING.r2.freeStorageGB);
   const classAOverage = Math.max(0, classAOps - PRICING.r2.freeClassAOps);
   const classBOverage = Math.max(0, classBOps - PRICING.r2.freeClassBOps);
   const cost =
-    storageOverage * PRICING.r2.costPerGBMonth +
+    (storageOverage * PRICING.r2.costPerGBMonth) / storageDivisor +
     (classAOverage / 1_000_000) * PRICING.r2.costPerMillionClassA +
     (classBOverage / 1_000_000) * PRICING.r2.costPerMillionClassB;
   return {

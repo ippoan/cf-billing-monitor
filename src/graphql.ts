@@ -170,7 +170,7 @@ export async function fetchR2Metrics(
             }
           }
           r2StorageAdaptiveGroups(
-            limit: 1
+            limit: 10000
             filter: {
               date_geq: $startDate
               date_leq: $endDate
@@ -178,6 +178,10 @@ export async function fetchR2Metrics(
           ) {
             max {
               payloadSize
+              metadataSize
+            }
+            dimensions {
+              bucketName
             }
           }
         }
@@ -201,7 +205,8 @@ export async function fetchR2Metrics(
             dimensions: { actionType: string };
           }>;
           r2StorageAdaptiveGroups?: Array<{
-            max: { payloadSize: number };
+            max: { payloadSize: number; metadataSize: number };
+            dimensions: { bucketName: string };
           }>;
         }>;
       };
@@ -228,7 +233,9 @@ export async function fetchR2Metrics(
   return {
     classAOps,
     classBOps,
-    storageBytes: storage[0]?.max?.payloadSize ?? 0,
+    // バケットごとの max を合計する。以前は limit:1 + dimension 無しで「最大の
+    // バケット 1 つ」の値しか取れていなかった (37.6 GB 中 28.5 GB だけ表示)。
+    storageBytes: storage.reduce((s, g) => s + (g.max.payloadSize ?? 0) + (g.max.metadataSize ?? 0), 0),
   };
 }
 
