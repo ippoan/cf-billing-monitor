@@ -27,11 +27,12 @@ export interface Comparison {
   alerts: string[];
 }
 
-const TTL_30_DAYS = 30 * 24 * 60 * 60; // 2,592,000 seconds
+// 請求期間 (最長 31 日) を KV の日次から合計するので 30 日より少し長く持つ
+const TTL_DAYS = 35 * 24 * 60 * 60;
 
 export async function saveDaily(kv: KVNamespace, usage: DailyUsage): Promise<void> {
   await kv.put(`usage:${usage.date}`, JSON.stringify(usage), {
-    expirationTtl: TTL_30_DAYS,
+    expirationTtl: TTL_DAYS,
   });
 }
 
@@ -94,8 +95,9 @@ export function compare(current: DailyUsage, previous: DailyUsage | null): Compa
   return { current, previous, changes, alerts };
 }
 
-// 月初から今日までの累計使用量
-export interface MonthToDateUsage {
+// 期間内 (startDate〜endDate、両端含む、YYYY-MM-DD) の累計使用量
+export interface PeriodUsage {
+  startDate: string;
   totalRequests: number;
   totalCpuMs: number;
   r2ClassAOps: number;
@@ -105,30 +107,33 @@ export interface MonthToDateUsage {
   daysCollected: number;
 }
 
-export async function getMonthToDateUsage(kv: KVNamespace, currentDate: string): Promise<MonthToDateUsage> {
-  const date = new Date(currentDate + "T00:00:00Z");
-  const year = date.getUTCFullYear();
-  const month = date.getUTCMonth();
-
-  let totalRequests = 0, totalCpuMs = 0, r2ClassAOps = 0, r2ClassBOps = 0, doRequests = 0, queuesOps = 0, daysCollected = 0;
-
-  for (let day = 1; day <= date.getUTCDate(); day++) {
-    const d = new Date(Date.UTC(year, month, day));
-    const key = `usage:${d.toISOString().split("T")[0]}`;
-    const data = await kv.get(key, "text");
-    if (data) {
-      const usage = JSON.parse(data) as DailyUsage;
-      totalRequests += usage.workers.totalRequests;
-      totalCpuMs += usage.workers.totalCpuMs;
-      r2ClassAOps += usage.r2.classAOps;
-      r2ClassBOps += usage.r2.classBOps;
-      doRequests += usage.durableObjects.requests;
-      queuesOps += usage.queues?.operations ?? 0;
-      daysCollected++;
-    }
+export async function getPeriodUsage(kv: KVNamespace, startDate: string, endDate: string): Promise<PeriodUsage> {
+  const u: PeriodUsage = { startDate, totalRequests: 0, totalCpuMs: 0, r2ClassAOps: 0, r2ClassBOps: 0, doRequests: 0, queuesOps: 0, daysCollected: 0 };
+  const end = new Date(endDate + "T00:00:00Z");
+  for (let d = new Date(startDate + "T00:00:00Z"); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    const data = await kv.get(`usage:${d.toISOString().split("T")[0]}`, "text");
+    if (!data) continue;
+    const usage = JSON.parse(data) as DailyUsage;
+    u.totalRequests += usage.workers.totalRequests;
+    u.totalCpuMs += usage.workers.totalCpuMs;
+    u.r2ClassAOps += usage.r2.classAOps;
+    u.r2ClassBOps += usage.r2.classBOps;
+    u.doRequests += usage.durableObjects.requests;
+    u.queuesOps += usage.queues?.operations ?? 0;
+    u.daysCollected++;
   }
+  return u;
+}
 
-  return { totalRequests, totalCpuMs, r2ClassAOps, r2ClassBOps, doRequests, queuesOps, daysCollected };
+/**
+ * 無料枠バーの集計起点。Billable Usage API の請求期間開始日が妥当 (31 日以内・未来でない) ならそれ、
+ * 取れなければ月初。
+ */
+export function billingPeriodStart(apiPeriodStart: string | null, currentDate: string): string {
+  const monthStart = `${currentDate.slice(0, 7)}-01`;
+  if (!apiPeriodStart || apiPeriodStart > currentDate) return monthStart;
+  const days = (Date.parse(currentDate) - Date.parse(apiPeriodStart)) / 86_400_000;
+  return days <= 31 ? apiPeriodStart : monthStart;
 }
 
 // 月初から今日までの累計推定コスト

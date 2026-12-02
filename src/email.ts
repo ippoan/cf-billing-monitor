@@ -1,7 +1,7 @@
 // メール組み立て・送信（HTML テーブル版）
 import { createMimeMessage } from "mimetext";
-import type { Comparison, MonthToDateUsage } from "./storage";
-import type { WorkerMetrics, AccountUsageSummary } from "./graphql";
+import type { Comparison, PeriodUsage } from "./storage";
+import type { WorkerMetrics } from "./graphql";
 import type { BillingEntry } from "./billing";
 import type { SupabaseUsage } from "./supabase";
 import { OBS_EST_EVENT_KB, OBS_FREE_EVENTS_MILLIONS, OBS_FREE_INGEST_GB, OBS_FREE_STORAGE_GB_MONTH, type ObservabilityUsage, type V2Probe, type DebugRow } from "./observability";
@@ -11,8 +11,7 @@ interface EmailData {
   workerMetrics: WorkerMetrics[];
   comparison: Comparison;
   monthToDate: { workers: number; r2: number; durableObjects: number; containers: number; queues: number; supabase: number; total: number };
-  monthToDateUsage: MonthToDateUsage;
-  billingPeriodUsage: AccountUsageSummary;
+  periodUsage: PeriodUsage;
   billingHistory: BillingEntry[];
   supabaseUsage: SupabaseUsage | null;
   observabilityUsage: ObservabilityUsage;
@@ -141,7 +140,7 @@ function buildV2ProbeSection(p: V2Probe): string {
 }
 
 function buildHtmlBody(data: EmailData): string {
-  const { date, workerMetrics, comparison, monthToDate, monthToDateUsage, billingPeriodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2 } = data;
+  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2 } = data;
   const { current, changes, alerts } = comparison;
 
   const sorted = [...workerMetrics].sort((a, b) => b.requests - a.requests);
@@ -159,13 +158,12 @@ function buildHtmlBody(data: EmailData): string {
   const FREE_R2_CLASS_B = 10_000_000;
   const FREE_DO_REQUESTS = 1_000_000;
   const FREE_QUEUES_OPS = 1_000_000;
-  const bp = billingPeriodUsage;
-  const mu = monthToDateUsage;
+  const mu = periodUsage;
 
-  html += `<div ${S.section}>無料枠消費率（請求期間 30日）</div>
+  html += `<div ${S.section}>無料枠消費率（請求期間 ${mu.startDate.slice(5).replace("-", "/")}〜${date.slice(5).replace("-", "/")}）</div>
 <table style="width:100%;border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px">
-${progressBar(bp.totalRequests, FREE_REQUESTS, "Workers Req", `${fmtCompact(bp.totalRequests)} / ${fmtCompact(FREE_REQUESTS)}`)}
-${progressBar(bp.totalCpuTimeMs, FREE_CPU_MS, "CPU Time(推定)", `${fmtCompact(bp.totalCpuTimeMs)}ms / ${fmtCompact(FREE_CPU_MS)}ms`)}
+${progressBar(mu.totalRequests, FREE_REQUESTS, "Workers Req", `${fmtCompact(mu.totalRequests)} / ${fmtCompact(FREE_REQUESTS)}`)}
+${progressBar(mu.totalCpuMs, FREE_CPU_MS, "CPU Time(推定)", `${fmtCompact(mu.totalCpuMs)}ms / ${fmtCompact(FREE_CPU_MS)}ms`)}
 ${progressBar(mu.r2ClassAOps, FREE_R2_CLASS_A, "R2 Class A", `${fmtCompact(mu.r2ClassAOps)} / ${fmtCompact(FREE_R2_CLASS_A)}`)}
 ${progressBar(mu.r2ClassBOps, FREE_R2_CLASS_B, "R2 Class B", `${fmtCompact(mu.r2ClassBOps)} / ${fmtCompact(FREE_R2_CLASS_B)}`)}
 ${progressBar(mu.doRequests, FREE_DO_REQUESTS, "DO Req", `${fmtCompact(mu.doRequests)} / ${fmtCompact(FREE_DO_REQUESTS)}`)}
