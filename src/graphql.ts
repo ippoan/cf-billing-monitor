@@ -11,29 +11,6 @@ export interface WorkerMetrics {
   estCpuTimeMs: number;   // 推定合計 CPU 時間 (ミリ秒) — パーセンタイル加重平均
 }
 
-// 請求期間の使用量サマリ（ダッシュボードと同じ値）
-export interface AccountUsageSummary {
-  totalRequests: number;
-  totalCpuTimeMs: number;  // ミリ秒（sum of estCpuTimeMs across all workers）
-}
-
-export async function fetchAccountUsageSummary(
-  token: string,
-  accountId: string,
-  startDate: string,
-  endDate: string,
-): Promise<AccountUsageSummary> {
-  // ダッシュボードと同じ: 請求期間全体の合計を取得
-  const metrics = await fetchWorkersMetrics(token, accountId, startDate, endDate);
-  let totalRequests = 0;
-  let totalCpuTimeMs = 0;
-  for (const m of metrics) {
-    totalRequests += m.requests;
-    totalCpuTimeMs += m.estCpuTimeMs;
-  }
-  return { totalRequests, totalCpuTimeMs };
-}
-
 export interface R2Metrics {
   classAOps: number;
   classBOps: number;

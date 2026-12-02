@@ -1,7 +1,7 @@
 // cf-billing-monitor — Cloudflare 使用量日次レポート Worker
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { EmailMessage } from "cloudflare:email";
-import { fetchWorkersMetrics, fetchR2Metrics, fetchDOMetrics, fetchContainersMetrics, fetchQueuesMetrics, fetchAccountUsageSummary } from "./graphql";
+import { fetchWorkersMetrics, fetchR2Metrics, fetchDOMetrics, fetchContainersMetrics, fetchQueuesMetrics } from "./graphql";
 import { fetchBillingHistory } from "./billing";
 import { fetchSupabaseUsage } from "./supabase";
 import { fetchObservabilityUsage, observabilityAlerts, probeBillableUsageV2 } from "./observability";
@@ -13,7 +13,7 @@ import {
   calculateQueuesCost,
   calculateSupabaseCost,
 } from "./pricing";
-import { saveDaily, getPrevious, compare, getMonthToDateCosts, getMonthToDateUsage, type DailyUsage } from "./storage";
+import { saveDaily, getPrevious, compare, getMonthToDateCosts, getPeriodUsage, billingPeriodStart, type DailyUsage } from "./storage";
 import { buildEmail } from "./email";
 import { buildFlickrEmail, buildFlickrFailureEmail, fetchFlickrStats, type FlickrCamService } from "./flickr-report";
 import { buildGhCacheReportEmail, validateGhCacheReport, type GhCacheReportPayload } from "./gh-cache-report";
@@ -175,7 +175,6 @@ async function runReport(env: Env): Promise<void> {
   const endDateTime = new Date(endMs).toISOString().replace(/\.\d{3}Z$/, "Z");
   const startDate = `${dateStr}T00:00:00Z`; // date系用(内部でsplitされJST昨日になる)
   const endDate = `${dateStr}T23:59:59Z`;
-  const billingStartDate = new Date(startMs - 29 * 24 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
   console.log(`Fetching metrics for ${dateStr}`);
 
@@ -184,14 +183,13 @@ async function runReport(env: Env): Promise<void> {
   const supabasePat = await env.SUPABASE_PAT.get();
 
   // 並列でデータ取得
-  const [workerMetrics, r2Metrics, doMetrics, containersMetrics, queuesMetrics, billingHistory, billingPeriodUsage, supabaseUsage, observabilityUsage, observabilityV2] = await Promise.all([
+  const [workerMetrics, r2Metrics, doMetrics, containersMetrics, queuesMetrics, billingHistory, supabaseUsage, observabilityUsage, observabilityV2] = await Promise.all([
     fetchWorkersMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDateTime, endDateTime),
     fetchR2Metrics(cfApiToken, env.CF_ACCOUNT_ID, startDate, endDate),
     fetchDOMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDateTime, endDateTime),
     fetchContainersMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDate, endDate),
     fetchQueuesMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDate, endDate),
     fetchBillingHistory(cfApiToken, env.CF_ACCOUNT_ID),
-    fetchAccountUsageSummary(cfApiToken, env.CF_ACCOUNT_ID, billingStartDate, endDateTime),
     fetchSupabaseUsage(supabasePat),
     // throw しない (失敗は error / found=false で返り、メールに注記される)
     fetchObservabilityUsage(cfApiToken, env.CF_ACCOUNT_ID),
@@ -277,10 +275,10 @@ async function runReport(env: Env): Promise<void> {
   const comparison = compare(dailyUsage, previous);
   comparison.alerts.push(...observabilityAlerts(observabilityUsage));
 
-  // 月初から今日までの累計
-  const [monthToDate, monthToDateUsage] = await Promise.all([
+  // コストは月初から、無料枠バーは請求期間の開始日からの累計 (全バー同じ期間)
+  const [monthToDate, periodUsage] = await Promise.all([
     getMonthToDateCosts(env.BILLING_HISTORY, dateStr),
-    getMonthToDateUsage(env.BILLING_HISTORY, dateStr),
+    getPeriodUsage(env.BILLING_HISTORY, billingPeriodStart(observabilityUsage.periodStart, dateStr), dateStr),
   ]);
 
   // メール送信
@@ -289,8 +287,7 @@ async function runReport(env: Env): Promise<void> {
     workerMetrics,
     comparison,
     monthToDate,
-    monthToDateUsage,
-    billingPeriodUsage,
+    periodUsage,
     billingHistory,
     supabaseUsage,
     observabilityUsage,
