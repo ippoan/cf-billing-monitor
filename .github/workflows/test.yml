@@ -36,3 +36,23 @@ jobs:
       deploy_staging_script: 'npx wrangler deploy'
       deploy_release_script: 'npx wrangler deploy'
     secrets: inherit
+
+  # デプロイ後に使用量レポートをすぐ 1 通送り、変更をメールで確かめられるようにする。
+  # 本番に出るのは PR の CI (Deploy Staging、single-env なので本番) と v* tag。
+  # URL は repo の variable BILLING_REPORT_TRIGGER_URL に置く (workflow に直書きしない)。
+  # 送れなくても CI は落とさない。
+  report-after-deploy:
+    needs: ci
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Trigger billing report
+        env:
+          TRIGGER_URL: ${{ vars.BILLING_REPORT_TRIGGER_URL }}
+        run: |
+          if [ -z "$TRIGGER_URL" ]; then
+            echo "BILLING_REPORT_TRIGGER_URL が無いので送らない"
+            exit 0
+          fi
+          curl -fsS --retry 3 --retry-delay 5 "$TRIGGER_URL"
