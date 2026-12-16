@@ -218,7 +218,7 @@ async function runReport(env: Env): Promise<void> {
   );
   const doCost = calculateDOCost(
     doMetrics.requests,
-    (doMetrics.wallTimeMs / 1000) * 0.000128, // 概算: 128MB DO → GB-seconds
+    doMetrics.durationGBs,
     doMetrics.storageBytes / (1024 * 1024 * 1024),
   );
   const containersCost = calculateContainersCost(
@@ -248,7 +248,7 @@ async function runReport(env: Env): Promise<void> {
     durableObjects: {
       requests: doMetrics.requests,
       rawRequests: doMetrics.rawRequests,
-      durationGBs: (doMetrics.wallTimeMs / 1000) * 0.000128,
+      durationGBs: doMetrics.durationGBs,
       storageGB: doMetrics.storageBytes / (1024 * 1024 * 1024),
     },
     containers: {

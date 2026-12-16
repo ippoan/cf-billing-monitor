@@ -22,7 +22,8 @@ export interface DOMetrics {
   requests: number;
   /** Analytics の生の件数 (ダッシュボードの Metrics と同じ)。 */
   rawRequests: number;
-  wallTimeMs: number;
+  /** 課金の稼働時間 (GB-s)。`durableObjectsPeriodicGroups` の `duration` (メモリ上限で重み付け済み)。 */
+  durationGBs: number;
   storageBytes: number;
 }
 
@@ -315,10 +316,20 @@ export async function fetchDOMetrics(
           ) {
             sum {
               requests
-              wallTime
             }
             dimensions {
               type
+            }
+          }
+          durableObjectsPeriodicGroups(
+            limit: 1
+            filter: {
+              datetime_geq: $startDate
+              datetime_leq: $endDate
+            }
+          ) {
+            sum {
+              duration
             }
           }
           durableObjectsStorageGroups(
@@ -351,8 +362,11 @@ export async function fetchDOMetrics(
       viewer?: {
         accounts?: Array<{
           durableObjectsInvocationsAdaptiveGroups?: Array<{
-            sum: { requests: number; wallTime: number };
+            sum: { requests: number };
             dimensions?: { type?: string };
+          }>;
+          durableObjectsPeriodicGroups?: Array<{
+            sum: { duration: number };
           }>;
           durableObjectsStorageGroups?: Array<{
             max: { storedBytes: number };
@@ -368,17 +382,15 @@ export async function fetchDOMetrics(
 
   let rawRequests = 0;
   let wsMessages = 0;
-  let totalWallTimeMs = 0;
   for (const inv of invocations) {
     rawRequests += inv.sum.requests;
     if (inv.dimensions?.type === "hibernation") wsMessages += inv.sum.requests;
-    totalWallTimeMs += inv.sum.wallTime;
   }
 
   return {
     requests: billableDORequests(rawRequests, wsMessages),
     rawRequests,
-    wallTimeMs: totalWallTimeMs,
+    durationGBs: (account?.durableObjectsPeriodicGroups ?? []).reduce((a, p) => a + p.sum.duration, 0),
     storageBytes: storage[0]?.max?.storedBytes ?? 0,
   };
 }
