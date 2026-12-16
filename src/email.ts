@@ -166,7 +166,7 @@ ${progressBar(mu.totalRequests, FREE_REQUESTS, "Workers Req", `${fmtCompact(mu.t
 ${progressBar(mu.totalCpuMs, FREE_CPU_MS, "CPU Time(推定)", `${fmtCompact(mu.totalCpuMs)}ms / ${fmtCompact(FREE_CPU_MS)}ms`)}
 ${progressBar(mu.r2ClassAOps, FREE_R2_CLASS_A, "R2 Class A", `${fmtCompact(mu.r2ClassAOps)} / ${fmtCompact(FREE_R2_CLASS_A)}`)}
 ${progressBar(mu.r2ClassBOps, FREE_R2_CLASS_B, "R2 Class B", `${fmtCompact(mu.r2ClassBOps)} / ${fmtCompact(FREE_R2_CLASS_B)}`)}
-${progressBar(mu.doRequests, FREE_DO_REQUESTS, "DO Req", `${fmtCompact(mu.doRequests)} / ${fmtCompact(FREE_DO_REQUESTS)}`)}
+${progressBar(mu.doRequests, FREE_DO_REQUESTS, "DO Req(課金)", `${fmtCompact(mu.doRequests)} / ${fmtCompact(FREE_DO_REQUESTS)}`)}
 ${progressBar(mu.queuesOps, FREE_QUEUES_OPS, "Queues Ops", `${fmtCompact(mu.queuesOps)} / ${fmtCompact(FREE_QUEUES_OPS)}`)}
 ${supabaseUsage ? progressBar(supabaseUsage.dbSizeMB, supabaseUsage.dbLimitMB, "Supabase DB", `${supabaseUsage.dbSizeMB.toFixed(0)} MB / ${(supabaseUsage.dbLimitMB / 1024).toFixed(0)} GB`) : ""}
 </table>`;
@@ -236,7 +236,7 @@ ${supabaseUsage ? progressBar(supabaseUsage.dbSizeMB, supabaseUsage.dbLimitMB, "
 </tr>
 <tr>
   <td ${S.td}>Durable Objects</td>
-  <td ${S.tdR}>${fmt(current.durableObjects.requests)} req / ${current.durableObjects.durationGBs.toFixed(1)} GB-s / ${current.durableObjects.storageGB.toFixed(3)} GB</td>
+  <td ${S.tdR}>${fmt(current.durableObjects.requests)} req${current.durableObjects.rawRequests !== undefined ? ` (実数 ${fmt(current.durableObjects.rawRequests)})` : ""} / ${current.durableObjects.durationGBs.toFixed(1)} GB-s / ${current.durableObjects.storageGB.toFixed(3)} GB</td>
   <td ${S.tdR}>${costCell(current.estimatedCosts.durableObjects)}</td>
 </tr>
 ${current.queues ? `<tr>
