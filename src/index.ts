@@ -247,6 +247,7 @@ async function runReport(env: Env): Promise<void> {
     },
     durableObjects: {
       requests: doMetrics.requests,
+      rawRequests: doMetrics.rawRequests,
       durationGBs: (doMetrics.wallTimeMs / 1000) * 0.000128,
       storageGB: doMetrics.storageBytes / (1024 * 1024 * 1024),
     },

@@ -18,7 +18,10 @@ export interface R2Metrics {
 }
 
 export interface DOMetrics {
+  /** 課金換算の requests (WebSocket の受信メッセージ = type `hibernation` は 20 件で 1 件)。 */
   requests: number;
+  /** Analytics の生の件数 (ダッシュボードの Metrics と同じ)。 */
+  rawRequests: number;
   wallTimeMs: number;
   storageBytes: number;
 }
@@ -314,6 +317,9 @@ export async function fetchDOMetrics(
               requests
               wallTime
             }
+            dimensions {
+              type
+            }
           }
           durableObjectsStorageGroups(
             limit: 1
@@ -346,6 +352,7 @@ export async function fetchDOMetrics(
         accounts?: Array<{
           durableObjectsInvocationsAdaptiveGroups?: Array<{
             sum: { requests: number; wallTime: number };
+            dimensions?: { type?: string };
           }>;
           durableObjectsStorageGroups?: Array<{
             max: { storedBytes: number };
@@ -359,18 +366,30 @@ export async function fetchDOMetrics(
   const invocations = account?.durableObjectsInvocationsAdaptiveGroups ?? [];
   const storage = account?.durableObjectsStorageGroups ?? [];
 
-  let totalRequests = 0;
+  let rawRequests = 0;
+  let wsMessages = 0;
   let totalWallTimeMs = 0;
   for (const inv of invocations) {
-    totalRequests += inv.sum.requests;
+    rawRequests += inv.sum.requests;
+    if (inv.dimensions?.type === "hibernation") wsMessages += inv.sum.requests;
     totalWallTimeMs += inv.sum.wallTime;
   }
 
   return {
-    requests: totalRequests,
+    requests: billableDORequests(rawRequests, wsMessages),
+    rawRequests,
     wallTimeMs: totalWallTimeMs,
     storageBytes: storage[0]?.max?.storedBytes ?? 0,
   };
+}
+
+/**
+ * DO の課金上の requests。WebSocket の受信メッセージは 20 件で 1 request と数える
+ * (https://developers.cloudflare.com/durable-objects/platform/pricing/ 。Analytics の件数には効かない)。
+ * Analytics の type `hibernation` が Hibernation API の受信メッセージ。
+ */
+export function billableDORequests(rawRequests: number, wsMessages: number): number {
+  return rawRequests - wsMessages + Math.ceil(wsMessages / 20);
 }
 
 export interface QueuesMetrics {

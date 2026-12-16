@@ -4,7 +4,9 @@ export interface DailyUsage {
   date: string;
   workers: { totalRequests: number; totalErrors: number; totalCpuMs: number };
   r2: { storageGB: number; classAOps: number; classBOps: number };
-  durableObjects: { requests: number; durationGBs: number; storageGB: number };
+  // requests は課金換算 (WebSocket の受信メッセージは 20 件で 1 件)。2026-12-16 より前の KV entry は
+  // 生の件数のまま (rawRequests が無い)。rawRequests は Analytics の生の件数。
+  durableObjects: { requests: number; rawRequests?: number; durationGBs: number; storageGB: number };
   containers: { vcpuSeconds: number; memoryGiBSeconds: number; diskGBSeconds: number; egressGB: number };
   // Queues は 2026-06 追加 (Refs #10)。過去の KV entry には無いので optional。
   queues?: { operations: number; writeOps: number; readOps: number; deleteOps: number };
