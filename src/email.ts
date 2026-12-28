@@ -1,8 +1,7 @@
 // メール組み立て・送信（HTML テーブル版）
 import { createMimeMessage } from "mimetext";
-import type { Comparison, PeriodUsage } from "./storage";
+import type { Comparison } from "./storage";
 import type { KVMetrics, WorkerMetrics } from "./graphql";
-import { PRICING } from "./pricing";
 import type { InvoiceUsage, ItemUsage } from "./invoice-items";
 import type { BillingEntry } from "./billing";
 import type { SupabaseUsage } from "./supabase";
@@ -13,7 +12,8 @@ interface EmailData {
   workerMetrics: WorkerMetrics[];
   comparison: Comparison;
   monthToDate: { workers: number; r2: number; durableObjects: number; containers: number; queues: number; supabase: number; total: number };
-  periodUsage: PeriodUsage;
+  /** 請求期間の開始日 (YYYY-MM-DD) */
+  periodStart: string;
   billingHistory: BillingEntry[];
   supabaseUsage: SupabaseUsage | null;
   observabilityUsage: ObservabilityUsage;
@@ -154,29 +154,63 @@ function fmtQuantity(n: number): string {
   return Number.isInteger(n) ? fmt(n) : n.toFixed(2);
 }
 
-/** 請求書の全項目。課金の有無や 0 かどうかに関係なく並べる */
-function buildInvoiceSection(u: InvoiceUsage): string {
-  const row = (i: ItemUsage, first: boolean): string => {
-    const pct = i.free && i.value !== null ? (i.value / i.free) * 100 : null;
-    const color = pct === null || pct <= 50 ? "#333" : pct > 80 ? "#d32f2f" : "#f57c00";
-    const value = i.value === null
-      ? '<span style="color:#f57c00">取得不可</span>'
-      : `<span style="color:${i.value === 0 ? "#999" : "#333"}">${fmtQuantity(i.value)}${i.value === 0 ? "" : ` ${i.unit}`}</span>`;
-    return `<tr><td>${first ? `<b>${i.group}</b>` : ""}</td><td>${i.label}</td><td align="right">${value}</td><td align="right">${i.free === null ? "-" : `${fmt(i.free)} ${i.unit}`}</td><td align="right">${pct === null ? "-" : `<b style="color:${color}">${pct.toFixed(1)}%</b>`}</td><td align="right">${i.cost > 0 ? fmtCost(i.cost) : "-"}</td></tr>`;
+/** 無料枠用の短い表記 (10,000,000 → 10M) */
+function fmtFree(n: number): string {
+  const [div, suffix] = n >= 1e9 ? [1e9, "B"] : n >= 1e6 ? [1e6, "M"] : n >= 1e3 ? [1e3, "k"] : [1, ""];
+  return `${+(n / div).toFixed(2)}${suffix}`;
+}
+
+/**
+ * 請求書の全項目を、消費率の棒つきで並べる。課金の有無や 0 かどうかに関係なく出す。
+ *
+ * 棒を描けない項目は、棒の欄に理由 (無料枠なし / 取得不可) を書く。
+ * 75 行あるのでセルの style は最小限にする (Gmail は HTML が約 102 KB を超えると後ろを隠し、
+ * 末尾のアラート欄が見えなくなる)。
+ */
+function buildUsageBars(u: InvoiceUsage, startDate: string, date: string, supabase: SupabaseUsage | null): string {
+  const md = (d: string) => d.slice(5).replace("-", "/");
+  const note = (text: string, color: string) => `<span style="color:${color};white-space:nowrap">${text}</span>`;
+  const bar = (pct: number): string => {
+    const color = pct > 80 ? "#d32f2f" : pct > 50 ? "#f57c00" : "#43a047";
+    const fill = pct > 0 ? `<div style="background:${color};height:12px;width:${Math.max(Math.min(pct, 100), 0.5).toFixed(1)}%"></div>` : "";
+    return `<td width="100%"><div style="background:#e0e0e0;height:12px;min-width:80px">${fill}</div></td><td align="right" nowrap><b style="color:${pct === 0 ? "#999" : color}">${pct.toFixed(1)}%</b></td>`;
   };
-  // 75 行あるのでセルごとの style は付けない (Gmail は HTML が約 102 KB を超えると後ろを隠し、
-  // 末尾のアラート欄が見えなくなる)。罫線は table の属性で引く。
-  let html = `<div ${S.section}>請求書の全項目（請求期間の累計）</div>
-<table cellpadding="4" cellspacing="0" border="1" bordercolor="#eeeeee" style="width:100%;border-collapse:collapse;font-size:13px">
-<tr bgcolor="#f5f5f5"><th align="left">サービス</th><th align="left">項目</th><th align="right">使用量</th><th align="right">無料枠</th><th align="right">消費率</th><th align="right">料金</th></tr>
-${u.items.map((i, n) => row(i, n === 0 || u.items[n - 1].group !== i.group)).join("\n")}
-${u.unknown.map((x) => `<tr><td><b>新しい項目</b></td><td>${esc(x.name)}</td><td align="right">${fmtQuantity(x.quantity)} ${esc(x.unit)}</td><td align="right">-</td><td align="right">-</td><td align="right">${x.cost > 0 ? fmtCost(x.cost) : "-"}</td></tr>`).join("\n")}
-</table>`;
-  const missing = u.items.filter((i) => i.value === null);
-  if (missing.length > 0) {
-    html += `<p style="margin:4px 0 0 10px;font-size:12px;color:#666">取得不可の ${missing.length} 件は、${u.billingLastDay ? "課金データにも分析データにも数字が無い項目です（使用なしとは言い切れません）" : "課金データにしか出ない項目で、この請求期間の分がまだ届いていません"}。</p>`;
+  const line = (label: string, amount: string, tail: string) => `<tr><td nowrap>${label}</td><td align="right" nowrap>${amount}</td>${tail}</tr>`;
+  const row = (i: ItemUsage): string => {
+    const free = i.free === null ? "" : ` / ${fmtFree(i.free)}`;
+    if (i.value === null) return line(i.label, `-${free} ${i.unit}`, `<td>${note("取得不可", "#f57c00")}</td><td align="right">-</td>`);
+    // 分析データの値は課金の数え方と少し違うので「約」を付ける
+    const amount = `${i.source === "graphql" && i.value > 0 ? "約 " : ""}${fmtQuantity(i.value)}${free} ${i.unit}${i.cost > 0 ? ` <b style="color:#d32f2f">${fmtCost(i.cost)}</b>` : ""}`;
+    return line(i.label, amount, i.free ? bar((i.value / i.free) * 100) : `<td>${note("無料枠なし", "#999")}</td><td align="right">-</td>`);
+  };
+  const head = (name: string) => `<tr bgcolor="#f5f5f5"><td colspan="4"><b>${name}</b></td></tr>`;
+
+  const out: string[] = [];
+  let group = "";
+  for (const i of u.items) {
+    if (i.group !== group) out.push(head((group = i.group)));
+    out.push(row(i));
   }
-  html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#999">課金データ（${u.billingLastDay ? `${u.billingLastDay} まで` : "この期間の行はまだ無し"}）を優先し、行が無い項目は分析データの値です。料金は課金データに付いた額（税抜き）。</p>`;
+  if (u.unknown.length > 0) {
+    out.push(head("新しい項目"));
+    for (const x of u.unknown) {
+      out.push(line(esc(x.name), `${fmtQuantity(x.quantity)} ${esc(x.unit)}${x.cost > 0 ? ` ${fmtCost(x.cost)}` : ""}`, `<td>${note("無料枠は未登録", "#999")}</td><td align="right">-</td>`));
+    }
+  }
+  if (supabase) {
+    out.push(head("Supabase"));
+    out.push(line("DB 容量", `${supabase.dbSizeMB.toFixed(0)} MB / ${(supabase.dbLimitMB / 1024).toFixed(0)} GB`, bar((supabase.dbSizeMB / supabase.dbLimitMB) * 100)));
+  }
+
+  let html = `<div ${S.section}>無料枠消費率・請求書の全項目（請求期間 ${md(startDate)}〜${md(date)}）</div>
+<table cellpadding="3" cellspacing="0" style="width:100%;font-size:12px">
+${out.join("\n")}
+</table>
+<p style="margin:4px 0 0 10px;font-size:11px;color:#999">数字は請求の元データ（${u.billingLastDay ? `${md(u.billingLastDay)} まで` : "この期間の分はまだ届いていません"}）。「約」は元データに行が無く、分析データで補った値。赤字の金額は超過分の料金（税抜き）。</p>`;
+  const missing = u.items.filter((i) => i.value === null).length;
+  if (missing > 0) {
+    html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#999">取得不可の ${missing} 件は、${u.billingLastDay ? "どちらのデータにも数字が無い項目です（使用なしとは言い切れません）" : "請求の元データにしか出ない項目です"}。</p>`;
+  }
   if (u.errors.length > 0) {
     html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#d32f2f">分析データの取得エラー: ${u.errors.map(esc).join(" / ")}</p>`;
   }
@@ -184,7 +218,7 @@ ${u.unknown.map((x) => `<tr><td><b>新しい項目</b></td><td>${esc(x.name)}</t
 }
 
 function buildHtmlBody(data: EmailData): string {
-  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2, kvMetrics, kvPeriodCost, invoiceUsage } = data;
+  const { date, workerMetrics, comparison, monthToDate, periodStart, billingHistory, supabaseUsage, observabilityUsage, observabilityV2, kvMetrics, kvPeriodCost, invoiceUsage } = data;
   const { current, changes, alerts } = comparison;
 
   const sorted = [...workerMetrics].sort((a, b) => b.requests - a.requests);
@@ -195,36 +229,12 @@ function buildHtmlBody(data: EmailData): string {
 <p style="color:#666;margin-top:0">${date}</p>
 `;
 
-  // --- 無料枠消費率 ---
-  const FREE_REQUESTS = 10_000_000;
-  const FREE_CPU_MS = 30_000_000;
-  const FREE_R2_CLASS_A = 1_000_000;
-  const FREE_R2_CLASS_B = 10_000_000;
-  const FREE_DO_REQUESTS = 1_000_000;
-  const FREE_QUEUES_OPS = 1_000_000;
-  const mu = periodUsage;
-
-  html += `<div ${S.section}>無料枠消費率（請求期間 ${mu.startDate.slice(5).replace("-", "/")}〜${date.slice(5).replace("-", "/")}）</div>
-<table style="width:100%;border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px">
-${progressBar(mu.totalRequests, FREE_REQUESTS, "Workers Req", `${fmtCompact(mu.totalRequests)} / ${fmtCompact(FREE_REQUESTS)}`)}
-${progressBar(mu.totalCpuMs, FREE_CPU_MS, "CPU Time(推定)", `${fmtCompact(mu.totalCpuMs)}ms / ${fmtCompact(FREE_CPU_MS)}ms`)}
-${progressBar(mu.r2ClassAOps, FREE_R2_CLASS_A, "R2 Class A", `${fmtCompact(mu.r2ClassAOps)} / ${fmtCompact(FREE_R2_CLASS_A)}`)}
-${progressBar(mu.r2ClassBOps, FREE_R2_CLASS_B, "R2 Class B", `${fmtCompact(mu.r2ClassBOps)} / ${fmtCompact(FREE_R2_CLASS_B)}`)}
-${progressBar(mu.doRequests, FREE_DO_REQUESTS, "DO Req(課金)", `${fmtCompact(mu.doRequests)} / ${fmtCompact(FREE_DO_REQUESTS)}`)}
-${progressBar(mu.queuesOps, FREE_QUEUES_OPS, "Queues Ops", `${fmtCompact(mu.queuesOps)} / ${fmtCompact(FREE_QUEUES_OPS)}`)}
-${kvMetrics.error ? "" : `${progressBar(kvMetrics.period.reads, PRICING.kv.freeReads, "KV 読み取り", `${fmtCompact(kvMetrics.period.reads)} / ${fmtCompact(PRICING.kv.freeReads)}`)}
-${progressBar(kvMetrics.period.writes, PRICING.kv.freeWrites, "KV 書き込み", `${fmtCompact(kvMetrics.period.writes)} / ${fmtCompact(PRICING.kv.freeWrites)}`)}
-${progressBar(kvMetrics.period.deletes, PRICING.kv.freeDeletes, "KV 削除", `${fmtCompact(kvMetrics.period.deletes)} / ${fmtCompact(PRICING.kv.freeDeletes)}`)}
-${progressBar(kvMetrics.period.lists, PRICING.kv.freeLists, "KV 一覧", `${fmtCompact(kvMetrics.period.lists)} / ${fmtCompact(PRICING.kv.freeLists)}`)}`}
-${supabaseUsage ? progressBar(supabaseUsage.dbSizeMB, supabaseUsage.dbLimitMB, "Supabase DB", `${supabaseUsage.dbSizeMB.toFixed(0)} MB / ${(supabaseUsage.dbLimitMB / 1024).toFixed(0)} GB`) : ""}
-</table>`;
+  // --- 無料枠消費率 (請求書の全項目) ---
+  html += buildUsageBars(invoiceUsage, periodStart, date, supabaseUsage);
 
   // --- Observability (Workers Logs / Traces、2026-12-01 から GB 課金) ---
   html += buildObservabilitySection(observabilityUsage);
   html += buildV2ProbeSection(observabilityV2);
-
-  // --- 請求書の全項目 ---
-  html += buildInvoiceSection(invoiceUsage);
 
   // --- Workers テーブル ---
   html += `<div ${S.section}>Workers</div>

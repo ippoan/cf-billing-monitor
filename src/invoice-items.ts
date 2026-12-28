@@ -9,7 +9,7 @@
 // どちらからも取れない項目は 0 とは書かず「取得不可」にする。
 
 import type { UsageRecord } from "./observability";
-import { queryGraphQL } from "./graphql";
+import { queryGraphQL, type KVOps } from "./graphql";
 
 type Unit = "件" | "GB" | "GB-月" | "GB-秒" | "GiB-秒" | "ms" | "秒" | "分" | "時間" | "行" | "次元" | "次元-月" | "通" | "台" | "個" | "ニューロン" | "トークン";
 
@@ -399,6 +399,17 @@ export function buildInvoiceUsage(
 /** throw しない (取れない項目は value=null で返る) */
 export async function fetchInvoiceUsage(token: string, accountId: string, records: UsageRecord[], range: GqlRange): Promise<InvoiceUsage> {
   return buildInvoiceUsage(records, await fetchGqlValues(token, accountId, range), range);
+}
+
+/** KV の件数を一覧の値 (請求の元データを優先) に置き換える。取れていない項目は fallback のまま */
+export function billedKVOps(items: ItemUsage[], fallback: KVOps): KVOps {
+  const v = (label: string, f: number) => items.find((i) => i.group === "KV" && i.label === label)?.value ?? f;
+  return {
+    reads: v("読み取り", fallback.reads),
+    writes: v("書き込み", fallback.writes),
+    deletes: v("削除", fallback.deletes),
+    lists: v("一覧", fallback.lists),
+  };
 }
 
 export const INVOICE_ALERT_RATIO = 0.8;
