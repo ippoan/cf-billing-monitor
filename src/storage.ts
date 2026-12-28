@@ -129,24 +129,18 @@ export async function getPeriodUsage(kv: KVNamespace, startDate: string, endDate
   return u;
 }
 
-/** 請求期間が始まる日 (毎月 28 日〜翌月 27 日、請求書の期間表記より)。28 日なのでどの月にもある。 */
+/** 請求期間が始まる日。毎月 28 日〜翌月 27 日 (請求書の期間表記より)。28 日なのでどの月にもある。 */
 const BILLING_CYCLE_DAY = 28;
 
-/** currentDate を含む請求期間の開始日を暦から求める */
-export function billingCycleStart(currentDate: string): string {
+/**
+ * currentDate を含む請求期間の開始日。無料枠バーと請求項目の集計起点。
+ *
+ * Billable Usage API の最初の日は使わない。API は遅れて更新され、期間が切り替わった当日も
+ * 前の期間の行を返すため (2026-12-28 に確認)、2 期間分を足してしまう。
+ */
+export function billingPeriodStart(currentDate: string): string {
   const [y, m, d] = currentDate.split("-").map(Number);
   return new Date(Date.UTC(y, d >= BILLING_CYCLE_DAY ? m - 1 : m - 2, BILLING_CYCLE_DAY)).toISOString().split("T")[0];
-}
-
-/**
- * 無料枠バーの集計起点。Billable Usage API の請求期間開始日が妥当 (31 日以内・未来でない) ならそれ、
- * 取れなければ暦から求める。API は 1 日ほど遅れるため、期間が切り替わった直後は新しい期間の行が
- * まだ無い。以前は月初にしていたので、その日だけ前の期間の分まで足していた。
- */
-export function billingPeriodStart(apiPeriodStart: string | null, currentDate: string): string {
-  if (!apiPeriodStart || apiPeriodStart > currentDate) return billingCycleStart(currentDate);
-  const days = (Date.parse(currentDate) - Date.parse(apiPeriodStart)) / 86_400_000;
-  return days <= 31 ? apiPeriodStart : billingCycleStart(currentDate);
 }
 
 // 月初から今日までの累計推定コスト

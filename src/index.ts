@@ -204,7 +204,7 @@ async function runReport(env: Env): Promise<void> {
 
   // KV と請求項目の一覧は請求期間の累計をまとめて取るので、期間の開始日が決まってから問い合わせる
   // (throw しない。失敗は error で返り、メールに注記される)
-  const periodStart = billingPeriodStart(observabilityUsage.periodStart, dateStr);
+  const periodStart = billingPeriodStart(dateStr);
   const kvMetrics = await fetchKVMetrics(cfApiToken, env.CF_ACCOUNT_ID, {
     periodStart,
     date: dateStr,
