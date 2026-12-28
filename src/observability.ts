@@ -64,7 +64,7 @@ export interface DebugRow {
   lastDay: string;
 }
 
-interface UsageRecord {
+export interface UsageRecord {
   ServiceName?: string;
   ServiceFamilyName?: string | null;
   ChargeDescription?: string;
@@ -204,7 +204,8 @@ export function summarizeObservability(records: UsageRecord[]): ObservabilityUsa
   return result;
 }
 
-export async function fetchObservabilityUsage(token: string, accountId: string): Promise<ObservabilityUsage> {
+/** 現在の請求期間の全行。throw しない */
+export async function fetchBillableRecords(token: string, accountId: string): Promise<{ records: UsageRecord[]; error?: string }> {
   try {
     // クエリなし = 現在の請求期間
     const resp = await fetch(`${API_BASE}/accounts/${accountId}/billable-usage`, {
@@ -213,14 +214,18 @@ export async function fetchObservabilityUsage(token: string, accountId: string):
     if (!resp.ok) {
       const text = (await resp.text()).slice(0, 200);
       console.error(`Billable Usage API error: ${resp.status} ${text}`);
-      return empty(`Billable Usage API ${resp.status}`);
+      return { records: [], error: `Billable Usage API ${resp.status}` };
     }
     const data = (await resp.json()) as { success?: boolean; result?: UsageRecord[] };
-    return summarizeObservability(data.result ?? []);
+    return { records: data.result ?? [] };
   } catch (err) {
-    console.error("Observability usage fetch failed:", err);
-    return empty(err instanceof Error ? err.message : String(err));
+    console.error("Billable usage fetch failed:", err);
+    return { records: [], error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function toObservabilityUsage(b: { records: UsageRecord[]; error?: string }): ObservabilityUsage {
+  return b.error ? empty(b.error) : summarizeObservability(b.records);
 }
 
 /** メールのアラート欄に足す文言 */

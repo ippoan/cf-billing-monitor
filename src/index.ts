@@ -4,7 +4,8 @@ import { EmailMessage } from "cloudflare:email";
 import { fetchWorkersMetrics, fetchR2Metrics, fetchDOMetrics, fetchContainersMetrics, fetchQueuesMetrics, fetchKVMetrics } from "./graphql";
 import { fetchBillingHistory } from "./billing";
 import { fetchSupabaseUsage } from "./supabase";
-import { fetchObservabilityUsage, observabilityAlerts, probeBillableUsageV2 } from "./observability";
+import { fetchBillableRecords, observabilityAlerts, probeBillableUsageV2, toObservabilityUsage } from "./observability";
+import { fetchInvoiceUsage, invoiceAlerts } from "./invoice-items";
 import {
   calculateWorkersCost,
   calculateR2Cost,
@@ -185,7 +186,7 @@ async function runReport(env: Env): Promise<void> {
   const supabasePat = await env.SUPABASE_PAT.get();
 
   // 並列でデータ取得
-  const [workerMetrics, r2Metrics, doMetrics, containersMetrics, queuesMetrics, billingHistory, supabaseUsage, observabilityUsage, observabilityV2] = await Promise.all([
+  const [workerMetrics, r2Metrics, doMetrics, containersMetrics, queuesMetrics, billingHistory, supabaseUsage, billableUsage, observabilityV2] = await Promise.all([
     fetchWorkersMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDateTime, endDateTime),
     fetchR2Metrics(cfApiToken, env.CF_ACCOUNT_ID, startDate, endDate),
     fetchDOMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDateTime, endDateTime),
@@ -193,13 +194,15 @@ async function runReport(env: Env): Promise<void> {
     fetchQueuesMetrics(cfApiToken, env.CF_ACCOUNT_ID, startDate, endDate),
     fetchBillingHistory(cfApiToken, env.CF_ACCOUNT_ID),
     fetchSupabaseUsage(supabasePat),
-    // throw しない (失敗は error / found=false で返り、メールに注記される)
-    fetchObservabilityUsage(cfApiToken, env.CF_ACCOUNT_ID),
+    // throw しない (失敗は error で返り、メールに注記される)
+    fetchBillableRecords(cfApiToken, env.CF_ACCOUNT_ID),
     // v2 で GB / GB-month 行が取れるかの確認用 (一時、throw しない)
     probeBillableUsageV2(cfApiToken, env.CF_ACCOUNT_ID),
   ]);
 
-  // KV は請求期間の累計をまとめて取るので、期間の開始日が決まってから問い合わせる
+  const observabilityUsage = toObservabilityUsage(billableUsage);
+
+  // KV と請求項目の一覧は請求期間の累計をまとめて取るので、期間の開始日が決まってから問い合わせる
   // (throw しない。失敗は error で返り、メールに注記される)
   const periodStart = billingPeriodStart(observabilityUsage.periodStart, dateStr);
   const kvMetrics = await fetchKVMetrics(cfApiToken, env.CF_ACCOUNT_ID, {
@@ -208,6 +211,7 @@ async function runReport(env: Env): Promise<void> {
     dayStart: startDateTime,
     dayEnd: endDateTime,
   });
+  const invoiceUsage = await fetchInvoiceUsage(cfApiToken, env.CF_ACCOUNT_ID, billableUsage.records, { start: periodStart, end: dateStr });
   const kvStorageGB = kvMetrics.storageBytes / 1e9;
   const kvCost = calculateKVCost(kvMetrics.period, kvStorageGB);
 
@@ -294,6 +298,8 @@ async function runReport(env: Env): Promise<void> {
     ...(kvMetrics.error ? [`KV: 使用量を取得できませんでした (${kvMetrics.error})`] : kvAlerts(kvMetrics.period)),
   );
 
+  comparison.alerts.push(...invoiceAlerts(invoiceUsage.items));
+
   // コストは月初から、無料枠バーは請求期間の開始日からの累計 (全バー同じ期間)
   const [monthToDate, periodUsage] = await Promise.all([
     getMonthToDateCosts(env.BILLING_HISTORY, dateStr),
@@ -313,6 +319,7 @@ async function runReport(env: Env): Promise<void> {
     observabilityV2,
     kvMetrics,
     kvPeriodCost: kvCost.estimatedCost,
+    invoiceUsage,
   });
 
   console.log(`Sending email: ${subject}`);

@@ -3,6 +3,7 @@ import { createMimeMessage } from "mimetext";
 import type { Comparison, PeriodUsage } from "./storage";
 import type { KVMetrics, WorkerMetrics } from "./graphql";
 import { PRICING } from "./pricing";
+import type { InvoiceUsage, ItemUsage } from "./invoice-items";
 import type { BillingEntry } from "./billing";
 import type { SupabaseUsage } from "./supabase";
 import { OBS_EST_EVENT_KB, OBS_FREE_EVENTS_MILLIONS, OBS_FREE_INGEST_GB, OBS_FREE_STORAGE_GB_MONTH, type ObservabilityUsage, type V2Probe, type DebugRow } from "./observability";
@@ -20,6 +21,7 @@ interface EmailData {
   kvMetrics: KVMetrics;
   /** 請求期間の累計から出した KV の推定コスト (USD、税抜き) */
   kvPeriodCost: number;
+  invoiceUsage: InvoiceUsage;
 }
 
 function fmt(n: number): string {
@@ -145,8 +147,49 @@ function buildV2ProbeSection(p: V2Probe): string {
   return html + `</div>`;
 }
 
+function fmtQuantity(n: number): string {
+  if (n === 0) return "0";
+  if (n < 0.01) return "0.01 未満";
+  if (n >= 1000) return fmt(Math.round(n));
+  return Number.isInteger(n) ? fmt(n) : n.toFixed(2);
+}
+
+/** 請求書の全項目。課金の有無や 0 かどうかに関係なく並べる */
+function buildInvoiceSection(u: InvoiceUsage): string {
+  const row = (i: ItemUsage, first: boolean): string => {
+    const pct = i.free && i.value !== null ? (i.value / i.free) * 100 : null;
+    const color = pct === null || pct <= 50 ? "#333" : pct > 80 ? "#d32f2f" : "#f57c00";
+    const value = i.value === null
+      ? '<span style="color:#f57c00">取得不可</span>'
+      : `<span style="color:${i.value === 0 ? "#999" : "#333"}">${fmtQuantity(i.value)}${i.value === 0 ? "" : ` ${i.unit}`}</span>`;
+    return `<tr>
+  <td ${S.td}>${first ? `<strong>${i.group}</strong>` : ""}</td>
+  <td ${S.td}>${i.label}</td>
+  <td ${S.tdR}>${value}</td>
+  <td ${S.tdR}>${i.free === null ? "-" : `${fmt(i.free)} ${i.unit}`}</td>
+  <td ${S.tdR}><span style="color:${color};font-weight:600">${pct === null ? "-" : `${pct.toFixed(1)}%`}</span></td>
+  <td ${S.tdR}>${i.cost > 0 ? fmtCost(i.cost) : "-"}</td>
+</tr>`;
+  };
+  let html = `<div ${S.section}>請求書の全項目（請求期間の累計）</div>
+<table ${S.table}>
+<tr><th ${S.th}>サービス</th><th ${S.th}>項目</th><th ${S.thR}>使用量</th><th ${S.thR}>無料枠</th><th ${S.thR}>消費率</th><th ${S.thR}>料金</th></tr>
+${u.items.map((i, n) => row(i, n === 0 || u.items[n - 1].group !== i.group)).join("\n")}
+${u.unknown.map((x) => `<tr><td ${S.td}><strong>新しい項目</strong></td><td ${S.td}>${esc(x.name)}</td><td ${S.tdR}>${fmtQuantity(x.quantity)} ${esc(x.unit)}</td><td ${S.tdR}>-</td><td ${S.tdR}>-</td><td ${S.tdR}>${x.cost > 0 ? fmtCost(x.cost) : "-"}</td></tr>`).join("\n")}
+</table>`;
+  const missing = u.items.filter((i) => i.value === null);
+  if (missing.length > 0) {
+    html += `<p style="margin:4px 0 0 10px;font-size:12px;color:#666">取得不可の ${missing.length} 件は、課金データにも分析データにも数字が無い項目です（使用なしとは言い切れません）。</p>`;
+  }
+  html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#999">課金データ（${u.billingLastDay ? `${u.billingLastDay} まで` : "この期間の行はまだ無し"}）を優先し、行が無い項目は分析データの値です。料金は課金データに付いた額（税抜き）。</p>`;
+  if (u.errors.length > 0) {
+    html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#d32f2f">分析データの取得エラー: ${u.errors.map(esc).join(" / ")}</p>`;
+  }
+  return html;
+}
+
 function buildHtmlBody(data: EmailData): string {
-  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2, kvMetrics, kvPeriodCost } = data;
+  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2, kvMetrics, kvPeriodCost, invoiceUsage } = data;
   const { current, changes, alerts } = comparison;
 
   const sorted = [...workerMetrics].sort((a, b) => b.requests - a.requests);
@@ -184,6 +227,9 @@ ${supabaseUsage ? progressBar(supabaseUsage.dbSizeMB, supabaseUsage.dbLimitMB, "
   // --- Observability (Workers Logs / Traces、2026-12-01 から GB 課金) ---
   html += buildObservabilitySection(observabilityUsage);
   html += buildV2ProbeSection(observabilityV2);
+
+  // --- 請求書の全項目 ---
+  html += buildInvoiceSection(invoiceUsage);
 
   // --- Workers テーブル ---
   html += `<div ${S.section}>Workers</div>

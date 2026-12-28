@@ -29,7 +29,7 @@ export interface DOMetrics {
 
 const GRAPHQL_ENDPOINT = "https://api.cloudflare.com/client/v4/graphql";
 
-async function queryGraphQL(token: string, query: string, variables: Record<string, unknown>): Promise<unknown> {
+export async function queryGraphQL(token: string, query: string, variables: Record<string, unknown>): Promise<unknown> {
   const resp = await fetch(GRAPHQL_ENDPOINT, {
     method: "POST",
     headers: {
