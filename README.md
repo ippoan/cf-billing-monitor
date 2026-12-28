@@ -8,7 +8,7 @@
 
 | 件名 | 内容 | ソース |
 |---|---|---|
-| `[CF Billing] YYYY-MM-DD 使用量レポート` | Workers / R2 / DO / KV / Containers / Supabase の使用量・概算コスト・前日比・月累計、Observability (ログ・トレース) の取り込み GB / 保存 GB-month、請求書の全項目の累計と無料枠 | CF GraphQL Analytics + Billing API + Billable Usage API + Supabase API |
+| `[CF Billing] YYYY-MM-DD 使用量レポート` | Workers / R2 / DO / KV / Containers / Supabase の使用量・概算コスト・前日比・月累計、Observability (ログ・トレース) の取り込み GB / 保存 GB-month、請求書の全項目の消費率グラフ | CF GraphQL Analytics + Billing API + Billable Usage API + Supabase API |
 | `[Flickr] YYYY-MM-DD …` | カメラ→Flickr パイプラインの撮影日別 (20 日窓) 登録/アップロードと残数・消化位置 | [ippoan/cf-flickr-cam-worker](https://github.com/ippoan/cf-flickr-cam-worker) `ReportEntrypoint.dailyStats()` RPC (Refs #18) |
 
 2 通は独立の try/catch で送る — 片方の失敗で他方を巻き込まない。flickr 側は
@@ -45,7 +45,7 @@ await env.CF_BILLING_MONITOR.triggerFlickrReport();
 | `src/email.ts` | billing メールの HTML 組み立て |
 | `src/graphql.ts` / `src/billing.ts` / `src/supabase.ts` | 各種メトリクス取得 |
 | `src/observability.ts` | Observability 使用量 (Billable Usage API、2026-12-01 からの GB 課金に対応。無料枠 50 GB / 10 GB-month、1 GB/日 超でアラート) |
-| `src/invoice-items.ts` | 請求書の全項目の一覧。Billable Usage API の行を優先し、無ければ GraphQL。どちらも無ければ「取得不可」。無料枠の 80% 超でアラート |
+| `src/invoice-items.ts` | 請求書の全項目 (一番上のグラフ)。Billable Usage API の行を優先し、無ければ GraphQL。どちらも無ければ「取得不可」。無料枠の 80% 超でアラート |
 | `src/pricing.ts` / `src/storage.ts` | 料金計算・KV の無料枠アラート (各 operation が無料枠の 80% 超で警告) / KV 履歴 (前日比・月累計)、請求期間の開始日 |
 
 ## bindings / vars (wrangler.toml)

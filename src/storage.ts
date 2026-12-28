@@ -31,7 +31,7 @@ export interface Comparison {
   alerts: string[];
 }
 
-// 請求期間 (最長 31 日) を KV の日次から合計するので 30 日より少し長く持つ
+// 月初からの累計コスト (最長 31 日) を日次から合計するので 30 日より少し長く持つ
 const TTL_DAYS = 35 * 24 * 60 * 60;
 
 export async function saveDaily(kv: KVNamespace, usage: DailyUsage): Promise<void> {
@@ -99,41 +99,11 @@ export function compare(current: DailyUsage, previous: DailyUsage | null): Compa
   return { current, previous, changes, alerts };
 }
 
-// 期間内 (startDate〜endDate、両端含む、YYYY-MM-DD) の累計使用量
-export interface PeriodUsage {
-  startDate: string;
-  totalRequests: number;
-  totalCpuMs: number;
-  r2ClassAOps: number;
-  r2ClassBOps: number;
-  doRequests: number;
-  queuesOps: number;
-  daysCollected: number;
-}
-
-export async function getPeriodUsage(kv: KVNamespace, startDate: string, endDate: string): Promise<PeriodUsage> {
-  const u: PeriodUsage = { startDate, totalRequests: 0, totalCpuMs: 0, r2ClassAOps: 0, r2ClassBOps: 0, doRequests: 0, queuesOps: 0, daysCollected: 0 };
-  const end = new Date(endDate + "T00:00:00Z");
-  for (let d = new Date(startDate + "T00:00:00Z"); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
-    const data = await kv.get(`usage:${d.toISOString().split("T")[0]}`, "text");
-    if (!data) continue;
-    const usage = JSON.parse(data) as DailyUsage;
-    u.totalRequests += usage.workers.totalRequests;
-    u.totalCpuMs += usage.workers.totalCpuMs;
-    u.r2ClassAOps += usage.r2.classAOps;
-    u.r2ClassBOps += usage.r2.classBOps;
-    u.doRequests += usage.durableObjects.requests;
-    u.queuesOps += usage.queues?.operations ?? 0;
-    u.daysCollected++;
-  }
-  return u;
-}
-
 /** 請求期間が始まる日。毎月 28 日〜翌月 27 日 (請求書の期間表記より)。28 日なのでどの月にもある。 */
 const BILLING_CYCLE_DAY = 28;
 
 /**
- * currentDate を含む請求期間の開始日。無料枠バーと請求項目の集計起点。
+ * currentDate を含む請求期間の開始日。無料枠バーの集計起点。
  *
  * Billable Usage API の最初の日は使わない。API は遅れて更新され、期間が切り替わった当日も
  * 前の期間の行を返すため (2026-12-28 に確認)、2 期間分を足してしまう。

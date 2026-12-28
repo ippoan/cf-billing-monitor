@@ -5,7 +5,7 @@ import { fetchWorkersMetrics, fetchR2Metrics, fetchDOMetrics, fetchContainersMet
 import { fetchBillingHistory } from "./billing";
 import { fetchSupabaseUsage } from "./supabase";
 import { fetchBillableRecords, observabilityAlerts, probeBillableUsageV2, toObservabilityUsage } from "./observability";
-import { fetchInvoiceUsage, invoiceAlerts } from "./invoice-items";
+import { billedKVOps, fetchInvoiceUsage, invoiceAlerts } from "./invoice-items";
 import {
   calculateWorkersCost,
   calculateR2Cost,
@@ -16,7 +16,7 @@ import {
   kvAlerts,
   calculateSupabaseCost,
 } from "./pricing";
-import { saveDaily, getPrevious, compare, getMonthToDateCosts, getPeriodUsage, billingPeriodStart, type DailyUsage } from "./storage";
+import { saveDaily, getPrevious, compare, getMonthToDateCosts, billingPeriodStart, type DailyUsage } from "./storage";
 import { buildEmail } from "./email";
 import { buildFlickrEmail, buildFlickrFailureEmail, fetchFlickrStats, type FlickrCamService } from "./flickr-report";
 import { buildGhCacheReportEmail, validateGhCacheReport, type GhCacheReportPayload } from "./gh-cache-report";
@@ -212,6 +212,8 @@ async function runReport(env: Env): Promise<void> {
     dayEnd: endDateTime,
   });
   const invoiceUsage = await fetchInvoiceUsage(cfApiToken, env.CF_ACCOUNT_ID, billableUsage.records, { start: periodStart, end: dateStr });
+  // 警告と推定コストも、グラフと同じ請求の元データの件数にそろえる
+  if (!kvMetrics.error) kvMetrics.period = billedKVOps(invoiceUsage.items, kvMetrics.period);
   const kvStorageGB = kvMetrics.storageBytes / 1e9;
   const kvCost = calculateKVCost(kvMetrics.period, kvStorageGB);
 
@@ -300,11 +302,7 @@ async function runReport(env: Env): Promise<void> {
 
   comparison.alerts.push(...invoiceAlerts(invoiceUsage.items));
 
-  // コストは月初から、無料枠バーは請求期間の開始日からの累計 (全バー同じ期間)
-  const [monthToDate, periodUsage] = await Promise.all([
-    getMonthToDateCosts(env.BILLING_HISTORY, dateStr),
-    getPeriodUsage(env.BILLING_HISTORY, periodStart, dateStr),
-  ]);
+  const monthToDate = await getMonthToDateCosts(env.BILLING_HISTORY, dateStr);
 
   // メール送信
   const { subject, raw } = buildEmail({
@@ -312,7 +310,7 @@ async function runReport(env: Env): Promise<void> {
     workerMetrics,
     comparison,
     monthToDate,
-    periodUsage,
+    periodStart,
     billingHistory,
     supabaseUsage,
     observabilityUsage,
