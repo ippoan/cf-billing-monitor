@@ -47,8 +47,6 @@ export interface ObservabilityUsage {
   error?: string;
   /** 判定確認用: Observability らしい行を (ServiceName, 説明, 単位) で束ねた一覧 */
   debugRows: DebugRow[];
-  /** 請求期間の開始日 (YYYY-MM-DD)。全行の ChargePeriodStart の最小。無料枠バーの集計起点に使う */
-  periodStart: string | null;
 }
 
 export interface DebugRow {
@@ -93,7 +91,6 @@ function empty(error?: string): ObservabilityUsage {
     cost: 0,
     services: [],
     debugRows: [],
-    periodStart: null,
     ...(error ? { error } : {}),
   };
 }
@@ -137,7 +134,6 @@ export function summarizeObservability(records: UsageRecord[]): ObservabilityUsa
     const kind: DebugRow["kind"] = matched ? classify(unit, label) : "-";
     const day = r.ChargePeriodStart?.split("T")[0] ?? "";
     const raw = r.ConsumedQuantity ?? 0;
-    if (day && (!result.periodStart || day < result.periodStart)) result.periodStart = day;
 
     if (matched || DEBUG_PATTERN.test(label)) {
       const key = `${r.ServiceName ?? ""}|${r.ChargeDescription ?? ""}|${unit}`;

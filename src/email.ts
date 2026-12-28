@@ -162,24 +162,19 @@ function buildInvoiceSection(u: InvoiceUsage): string {
     const value = i.value === null
       ? '<span style="color:#f57c00">取得不可</span>'
       : `<span style="color:${i.value === 0 ? "#999" : "#333"}">${fmtQuantity(i.value)}${i.value === 0 ? "" : ` ${i.unit}`}</span>`;
-    return `<tr>
-  <td ${S.td}>${first ? `<strong>${i.group}</strong>` : ""}</td>
-  <td ${S.td}>${i.label}</td>
-  <td ${S.tdR}>${value}</td>
-  <td ${S.tdR}>${i.free === null ? "-" : `${fmt(i.free)} ${i.unit}`}</td>
-  <td ${S.tdR}><span style="color:${color};font-weight:600">${pct === null ? "-" : `${pct.toFixed(1)}%`}</span></td>
-  <td ${S.tdR}>${i.cost > 0 ? fmtCost(i.cost) : "-"}</td>
-</tr>`;
+    return `<tr><td>${first ? `<b>${i.group}</b>` : ""}</td><td>${i.label}</td><td align="right">${value}</td><td align="right">${i.free === null ? "-" : `${fmt(i.free)} ${i.unit}`}</td><td align="right">${pct === null ? "-" : `<b style="color:${color}">${pct.toFixed(1)}%</b>`}</td><td align="right">${i.cost > 0 ? fmtCost(i.cost) : "-"}</td></tr>`;
   };
+  // 75 行あるのでセルごとの style は付けない (Gmail は HTML が約 102 KB を超えると後ろを隠し、
+  // 末尾のアラート欄が見えなくなる)。罫線は table の属性で引く。
   let html = `<div ${S.section}>請求書の全項目（請求期間の累計）</div>
-<table ${S.table}>
-<tr><th ${S.th}>サービス</th><th ${S.th}>項目</th><th ${S.thR}>使用量</th><th ${S.thR}>無料枠</th><th ${S.thR}>消費率</th><th ${S.thR}>料金</th></tr>
+<table cellpadding="4" cellspacing="0" border="1" bordercolor="#eeeeee" style="width:100%;border-collapse:collapse;font-size:13px">
+<tr bgcolor="#f5f5f5"><th align="left">サービス</th><th align="left">項目</th><th align="right">使用量</th><th align="right">無料枠</th><th align="right">消費率</th><th align="right">料金</th></tr>
 ${u.items.map((i, n) => row(i, n === 0 || u.items[n - 1].group !== i.group)).join("\n")}
-${u.unknown.map((x) => `<tr><td ${S.td}><strong>新しい項目</strong></td><td ${S.td}>${esc(x.name)}</td><td ${S.tdR}>${fmtQuantity(x.quantity)} ${esc(x.unit)}</td><td ${S.tdR}>-</td><td ${S.tdR}>-</td><td ${S.tdR}>${x.cost > 0 ? fmtCost(x.cost) : "-"}</td></tr>`).join("\n")}
+${u.unknown.map((x) => `<tr><td><b>新しい項目</b></td><td>${esc(x.name)}</td><td align="right">${fmtQuantity(x.quantity)} ${esc(x.unit)}</td><td align="right">-</td><td align="right">-</td><td align="right">${x.cost > 0 ? fmtCost(x.cost) : "-"}</td></tr>`).join("\n")}
 </table>`;
   const missing = u.items.filter((i) => i.value === null);
   if (missing.length > 0) {
-    html += `<p style="margin:4px 0 0 10px;font-size:12px;color:#666">取得不可の ${missing.length} 件は、課金データにも分析データにも数字が無い項目です（使用なしとは言い切れません）。</p>`;
+    html += `<p style="margin:4px 0 0 10px;font-size:12px;color:#666">取得不可の ${missing.length} 件は、${u.billingLastDay ? "課金データにも分析データにも数字が無い項目です（使用なしとは言い切れません）" : "課金データにしか出ない項目で、この請求期間の分がまだ届いていません"}。</p>`;
   }
   html += `<p style="margin:2px 0 0 10px;font-size:11px;color:#999">課金データ（${u.billingLastDay ? `${u.billingLastDay} まで` : "この期間の行はまだ無し"}）を優先し、行が無い項目は分析データの値です。料金は課金データに付いた額（税抜き）。</p>`;
   if (u.errors.length > 0) {

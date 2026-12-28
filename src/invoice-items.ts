@@ -327,13 +327,14 @@ async function fetchGqlValues(token: string, accountId: string, range: GqlRange)
   const days = (Date.parse(range.end) - Date.parse(range.start)) / 86_400_000 + 1;
 
   // 1 つの失敗で全部を落とさないように、dataset ごとに分けて問い合わせる
+  // Images だけは今から約 30 日より前を指定すると全体がエラーになる
+  const imagesStart = [range.start, addDaysIso(new Date().toISOString().split("T")[0], -29)].sort()[1];
   const run = async (s: GqlSource) => {
     try {
       const data = (await queryGraphQL(
         token,
         `query($a:string!,$s:Date!,$e:Date!){viewer{accounts(filter:{accountTag:$a}){rows:${s.dataset}(limit:${s.limit},filter:{date_geq:$s,date_leq:$e}){${s.fields}}}}}`,
-        // Images は 30 日より前を指定すると全体がエラーになる
-        { a: accountId, s: s.dataset === "imagesHostedRequestsAdaptiveGroups" && days > 30 ? addDaysIso(range.end, -29) : range.start, e: range.end },
+        { a: accountId, s: s.dataset === "imagesHostedRequestsAdaptiveGroups" ? imagesStart : range.start, e: range.end },
       )) as { errors?: Array<{ message: string }> | null; data?: { viewer?: { accounts?: Array<{ rows: Row[] }> } } };
       if (data.errors?.length) throw new Error(data.errors[0].message);
       const rows = data.data?.viewer?.accounts?.[0]?.rows;
@@ -397,16 +398,7 @@ export function buildInvoiceUsage(
 
 /** throw しない (取れない項目は value=null で返る) */
 export async function fetchInvoiceUsage(token: string, accountId: string, records: UsageRecord[], range: GqlRange): Promise<InvoiceUsage> {
-  const usage = buildInvoiceUsage(records, await fetchGqlValues(token, accountId, range), range);
-  // 項目名と単位の対応を Workers Logs で確かめるための記録
-  const seen = new Map<string, number>();
-  for (const r of records) {
-    const k = `${r.ServiceName}|${r.ConsumedUnit}`;
-    seen.set(k, (seen.get(k) ?? 0) + (r.ConsumedQuantity ?? 0));
-  }
-  console.log(`billable-usage rows: ${JSON.stringify([...seen])}`);
-  console.log(`invoice items: ${JSON.stringify(usage.items.map((i) => [i.group, i.label, i.value, i.source, i.cost]))}`);
-  return usage;
+  return buildInvoiceUsage(records, await fetchGqlValues(token, accountId, range), range);
 }
 
 export const INVOICE_ALERT_RATIO = 0.8;
