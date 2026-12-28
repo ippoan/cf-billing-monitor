@@ -1,7 +1,8 @@
 // メール組み立て・送信（HTML テーブル版）
 import { createMimeMessage } from "mimetext";
 import type { Comparison, PeriodUsage } from "./storage";
-import type { WorkerMetrics } from "./graphql";
+import type { KVMetrics, WorkerMetrics } from "./graphql";
+import { PRICING } from "./pricing";
 import type { BillingEntry } from "./billing";
 import type { SupabaseUsage } from "./supabase";
 import { OBS_EST_EVENT_KB, OBS_FREE_EVENTS_MILLIONS, OBS_FREE_INGEST_GB, OBS_FREE_STORAGE_GB_MONTH, type ObservabilityUsage, type V2Probe, type DebugRow } from "./observability";
@@ -16,6 +17,9 @@ interface EmailData {
   supabaseUsage: SupabaseUsage | null;
   observabilityUsage: ObservabilityUsage;
   observabilityV2: V2Probe;
+  kvMetrics: KVMetrics;
+  /** 請求期間の累計から出した KV の推定コスト (USD、税抜き) */
+  kvPeriodCost: number;
 }
 
 function fmt(n: number): string {
@@ -71,14 +75,16 @@ function fmtCompact(n: number): string {
 }
 
 function progressBar(used: number, free: number, label: string, valueStr: string): string {
-  const pct = free > 0 ? Math.min((used / free) * 100, 100) : 0;
+  // 数字は 100% を超えてもそのまま出す (超過したことが分かるように)。棒の幅だけ 100% で止める。
+  const pct = free > 0 ? (used / free) * 100 : 0;
   const pctStr = pct.toFixed(1);
+  const barWidth = Math.min(pct, 100).toFixed(1);
   const barColor = pct > 80 ? "#d32f2f" : pct > 50 ? "#f57c00" : "#43a047";
   return `<tr>
   <td style="padding:4px 10px;width:120px;white-space:nowrap">${label}</td>
   <td style="padding:4px 10px;width:100%">
     <div style="background:#e0e0e0;border-radius:4px;height:18px;position:relative;overflow:hidden">
-      <div style="background:${barColor};height:100%;width:${pctStr}%;border-radius:4px;min-width:${pct > 0 ? '2px' : '0'}"></div>
+      <div style="background:${barColor};height:100%;width:${barWidth}%;border-radius:4px;min-width:${pct > 0 ? '2px' : '0'}"></div>
     </div>
   </td>
   <td style="padding:4px 10px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:12px">${valueStr}</td>
@@ -140,7 +146,7 @@ function buildV2ProbeSection(p: V2Probe): string {
 }
 
 function buildHtmlBody(data: EmailData): string {
-  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2 } = data;
+  const { date, workerMetrics, comparison, monthToDate, periodUsage, billingHistory, supabaseUsage, observabilityUsage, observabilityV2, kvMetrics, kvPeriodCost } = data;
   const { current, changes, alerts } = comparison;
 
   const sorted = [...workerMetrics].sort((a, b) => b.requests - a.requests);
@@ -168,6 +174,10 @@ ${progressBar(mu.r2ClassAOps, FREE_R2_CLASS_A, "R2 Class A", `${fmtCompact(mu.r2
 ${progressBar(mu.r2ClassBOps, FREE_R2_CLASS_B, "R2 Class B", `${fmtCompact(mu.r2ClassBOps)} / ${fmtCompact(FREE_R2_CLASS_B)}`)}
 ${progressBar(mu.doRequests, FREE_DO_REQUESTS, "DO Req(課金)", `${fmtCompact(mu.doRequests)} / ${fmtCompact(FREE_DO_REQUESTS)}`)}
 ${progressBar(mu.queuesOps, FREE_QUEUES_OPS, "Queues Ops", `${fmtCompact(mu.queuesOps)} / ${fmtCompact(FREE_QUEUES_OPS)}`)}
+${kvMetrics.error ? "" : `${progressBar(kvMetrics.period.reads, PRICING.kv.freeReads, "KV 読み取り", `${fmtCompact(kvMetrics.period.reads)} / ${fmtCompact(PRICING.kv.freeReads)}`)}
+${progressBar(kvMetrics.period.writes, PRICING.kv.freeWrites, "KV 書き込み", `${fmtCompact(kvMetrics.period.writes)} / ${fmtCompact(PRICING.kv.freeWrites)}`)}
+${progressBar(kvMetrics.period.deletes, PRICING.kv.freeDeletes, "KV 削除", `${fmtCompact(kvMetrics.period.deletes)} / ${fmtCompact(PRICING.kv.freeDeletes)}`)}
+${progressBar(kvMetrics.period.lists, PRICING.kv.freeLists, "KV 一覧", `${fmtCompact(kvMetrics.period.lists)} / ${fmtCompact(PRICING.kv.freeLists)}`)}`}
 ${supabaseUsage ? progressBar(supabaseUsage.dbSizeMB, supabaseUsage.dbLimitMB, "Supabase DB", `${supabaseUsage.dbSizeMB.toFixed(0)} MB / ${(supabaseUsage.dbLimitMB / 1024).toFixed(0)} GB`) : ""}
 </table>`;
 
@@ -244,6 +254,14 @@ ${current.queues ? `<tr>
   <td ${S.tdR}>${fmt(current.queues.operations)} ops (W: ${fmt(current.queues.writeOps)} / R: ${fmt(current.queues.readOps)} / D: ${fmt(current.queues.deleteOps)})</td>
   <td ${S.tdR}>${costCell(current.estimatedCosts.queues ?? 0)}</td>
 </tr>` : ""}
+<tr>
+  <td ${S.td}>KV</td>
+  ${kvMetrics.error
+    ? `<td ${S.tdR}><span style="color:#d32f2f">取得失敗</span></td>
+  <td ${S.tdR}>-</td>`
+    : `<td ${S.tdR}>読み取り: ${fmt(kvMetrics.day.reads)} / 書き込み: ${fmt(kvMetrics.day.writes)} / 削除: ${fmt(kvMetrics.day.deletes)} / 一覧: ${fmt(kvMetrics.day.lists)} / ${(kvMetrics.storageBytes / 1e9).toFixed(3)} GB</td>
+  <td ${S.tdR}>${costCell(kvPeriodCost)}${kvPeriodCost > 0 ? '<span style="font-size:11px;color:#666"> (請求期間累計)</span>' : ""}</td>`}
+</tr>
 ${supabaseUsage ? `<tr>
   <td ${S.td}>Supabase (Pro)</td>
   <td ${S.tdR}>DB: ${supabaseUsage.dbSizeMB.toFixed(0)} MB / ${(supabaseUsage.dbLimitMB / 1024).toFixed(0)} GB | Compute: Micro</td>
@@ -267,9 +285,13 @@ ${supabaseUsage ? `<tr>
   <td>Supabase</td><td style="text-align:right;font-weight:600">${fmtCost(monthToDate.supabase)}</td>
   <td style="padding-left:16px">Queues</td><td style="text-align:right;font-weight:600">${fmtCost(monthToDate.queues)}</td>
 </tr>
+<tr>
+  <td>KV(請求期間)</td><td style="text-align:right;font-weight:600">${kvMetrics.error ? "取得失敗" : fmtCost(kvPeriodCost)}</td>
+  <td></td><td></td>
+</tr>
 <tr style="border-top:1px solid #ffe082">
   <td colspan="3" style="font-weight:700;padding-top:4px">合計</td>
-  <td style="text-align:right;font-weight:700;padding-top:4px;font-size:15px">${fmtCost(monthToDate.total)}</td>
+  <td style="text-align:right;font-weight:700;padding-top:4px;font-size:15px">${fmtCost(monthToDate.total + kvPeriodCost)}</td>
 </tr>
 </table>
 </div>`;

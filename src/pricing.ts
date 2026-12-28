@@ -28,11 +28,16 @@ export const PRICING = {
     costPerGBMonth: 0.20,
   },
   kv: {
+    // https://developers.cloudflare.com/kv/platform/pricing/
     freeReads: 10_000_000,
     freeWrites: 1_000_000,
+    freeDeletes: 1_000_000,
+    freeLists: 1_000_000,
     freeStorageGB: 1,
     costPerMillionReads: 0.50,
     costPerMillionWrites: 5.00,
+    costPerMillionDeletes: 5.00,
+    costPerMillionLists: 5.00,
     costPerGBMonth: 0.50,
   },
   containers: {
@@ -121,20 +126,48 @@ export function calculateQueuesCost(operations: number): ServiceCost {
   };
 }
 
-export function calculateKVCost(reads: number, writes: number, storageGB: number): ServiceCost {
-  const readOverage = Math.max(0, reads - PRICING.kv.freeReads);
-  const writeOverage = Math.max(0, writes - PRICING.kv.freeWrites);
-  const storageOverage = Math.max(0, storageGB - PRICING.kv.freeStorageGB);
+/**
+ * KV は請求期間の累計で計算する。超過分は 100 万件単位で切り上げて請求される
+ * (2026-12-28 の請求書: 一覧の超過 317,317 件 → $5.00、読み取りの超過 3,982,978 件 → $2.00)。
+ */
+export function calculateKVCost(
+  ops: { reads: number; writes: number; deletes: number; lists: number },
+  storageGB: number,
+): ServiceCost {
+  const over = (used: number, free: number) => Math.ceil(Math.max(0, used - free) / 1_000_000);
   const cost =
-    (readOverage / 1_000_000) * PRICING.kv.costPerMillionReads +
-    (writeOverage / 1_000_000) * PRICING.kv.costPerMillionWrites +
-    storageOverage * PRICING.kv.costPerGBMonth;
+    over(ops.reads, PRICING.kv.freeReads) * PRICING.kv.costPerMillionReads +
+    over(ops.writes, PRICING.kv.freeWrites) * PRICING.kv.costPerMillionWrites +
+    over(ops.deletes, PRICING.kv.freeDeletes) * PRICING.kv.costPerMillionDeletes +
+    over(ops.lists, PRICING.kv.freeLists) * PRICING.kv.costPerMillionLists +
+    Math.max(0, storageGB - PRICING.kv.freeStorageGB) * PRICING.kv.costPerGBMonth;
   return {
     service: "KV",
-    usage: { reads, writes, storageGB },
+    usage: { ...ops, storageGB },
     estimatedCost: cost,
     withinFree: cost === 0,
   };
+}
+
+/** 無料枠に近づいた / 超えた KV の operation をアラート欄に出す */
+export const KV_ALERT_RATIO = 0.8;
+
+export function kvAlerts(ops: { reads: number; writes: number; deletes: number; lists: number }): string[] {
+  const items: Array<[string, number, number]> = [
+    ["読み取り", ops.reads, PRICING.kv.freeReads],
+    ["書き込み", ops.writes, PRICING.kv.freeWrites],
+    ["削除", ops.deletes, PRICING.kv.freeDeletes],
+    ["一覧", ops.lists, PRICING.kv.freeLists],
+  ];
+  const alerts: string[] = [];
+  for (const [label, used, free] of items) {
+    if (used <= free * KV_ALERT_RATIO) continue;
+    const state = used > free ? "を超過" : `の ${KV_ALERT_RATIO * 100}% 超`;
+    alerts.push(
+      `KV ${label}: 請求期間の累計 ${used.toLocaleString("en-US")} 件 (${((used / free) * 100).toFixed(0)}%) が無料枠 ${free.toLocaleString("en-US")} 件${state}`,
+    );
+  }
+  return alerts;
 }
 
 export function calculateSupabaseCost(dbSizeGB: number, computeMonthlyCost: number): ServiceCost {
