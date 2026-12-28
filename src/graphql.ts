@@ -476,3 +476,114 @@ export async function fetchQueuesMetrics(
   }
   return { operations: writeOps + readOps + deleteOps, writeOps, readOps, deleteOps };
 }
+
+export interface KVOps {
+  reads: number;
+  writes: number;
+  deletes: number;
+  lists: number;
+}
+
+export interface KVMetrics {
+  /** 請求期間の累計 (UTC の日付で集計。請求書の数字と同じ区切り) */
+  period: KVOps;
+  /** 対象日 (JST) 1 日分 */
+  day: KVOps;
+  storageBytes: number;
+  /** 取得失敗の理由。このとき数字は 0 のままなので、メールでは使用量として出さない */
+  error?: string;
+}
+
+interface KVOpsGroup {
+  sum: { requests: number };
+  dimensions: { actionType: string };
+}
+
+export function sumKVOps(groups: KVOpsGroup[]): KVOps {
+  const ops: KVOps = { reads: 0, writes: 0, deletes: 0, lists: 0 };
+  for (const g of groups) {
+    const n = g.sum.requests;
+    if (g.dimensions.actionType === "read") ops.reads += n;
+    else if (g.dimensions.actionType === "write") ops.writes += n;
+    else if (g.dimensions.actionType === "delete") ops.deletes += n;
+    else if (g.dimensions.actionType === "list") ops.lists += n;
+  }
+  return ops;
+}
+
+/**
+ * Workers KV の operation 数と保管量。
+ *
+ * 請求期間の累計は日次記録の足し算ではなく毎回まとめて取り直す。導入前の日や、
+ * 06:00 JST の時点でまだ終わっていない UTC の日の分も抜けないようにするため。
+ * 1 回の問い合わせで取れるのは約 32 日まで (請求期間は最長 31 日)。
+ *
+ * throw しない。GraphQL は権限や期間の誤りも HTTP 200 + errors で返すので、
+ * それも error にする (黙って 0 件と出すと、増えたことに気付けない)。
+ */
+export async function fetchKVMetrics(
+  token: string,
+  accountId: string,
+  range: { periodStart: string; date: string; dayStart: string; dayEnd: string },
+): Promise<KVMetrics> {
+  const query = `
+    query KVMetrics($accountTag: string!, $periodStart: Date!, $date: Date!, $dayStart: Time!, $dayEnd: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $accountTag }) {
+          period: kvOperationsAdaptiveGroups(
+            limit: 100
+            filter: { date_geq: $periodStart, date_leq: $date }
+          ) {
+            sum { requests }
+            dimensions { actionType }
+          }
+          day: kvOperationsAdaptiveGroups(
+            limit: 100
+            filter: { datetime_geq: $dayStart, datetime_leq: $dayEnd }
+          ) {
+            sum { requests }
+            dimensions { actionType }
+          }
+          storage: kvStorageAdaptiveGroups(
+            limit: 1000
+            filter: { date_geq: $date, date_leq: $date }
+          ) {
+            max { byteCount }
+            dimensions { namespaceId }
+          }
+        }
+      }
+    }
+  `;
+
+  try {
+    const data = (await queryGraphQL(token, query, { accountTag: accountId, ...range })) as {
+      errors?: Array<{ message: string }> | null;
+      data?: {
+        viewer?: {
+          accounts?: Array<{
+            period: KVOpsGroup[];
+            day: KVOpsGroup[];
+            storage: Array<{ max: { byteCount: number } }>;
+          }>;
+        };
+      };
+    };
+    if (data.errors?.length) throw new Error(data.errors[0].message);
+    const account = data.data?.viewer?.accounts?.[0];
+    if (!account) throw new Error("GraphQL の応答にアカウントがありません");
+    return {
+      period: sumKVOps(account.period),
+      day: sumKVOps(account.day),
+      storageBytes: account.storage.reduce((s, g) => s + (g.max.byteCount ?? 0), 0),
+    };
+  } catch (err) {
+    console.error("KV metrics fetch failed:", err);
+    return {
+      period: sumKVOps([]),
+      day: sumKVOps([]),
+      storageBytes: 0,
+      error: (err instanceof Error ? err.message : String(err)).slice(0, 200),
+    };
+  }
+}
